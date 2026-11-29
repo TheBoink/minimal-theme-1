@@ -46,8 +46,8 @@ def recover():
 recover()
 try:
     with open('pico_app.py', 'r') as file:
-        source = file.read()
-    exec(compile(source, 'pico_app.py', 'exec'), {'__name__': '__main__'})
+        code = compile(file.read(), 'pico_app.py', 'exec')
+    exec(code, {'__name__': '__main__'})
 except Exception:
     if exists('ota_trial'):
         machine.reset()

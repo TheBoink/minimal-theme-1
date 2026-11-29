@@ -59,6 +59,7 @@ db_schema:
     - admin_ui: {}
       name: drink_reserved
       type: bool
+    - {name: drink_notification, type: string}
     - admin_ui: {}
       name: pulse_gap_ms
       type: number
@@ -157,6 +158,7 @@ db_schema:
     - {name: mfa, type: simpleObject}
     - {name: is_admin, type: bool}
     - {name: display, target: displays, type: link_single}
+    - {client_hidden: true, name: firmware_signing_keys, type: simpleObject}
     indexes: []
     server: full
     title: Users
@@ -168,6 +170,10 @@ runtime_options:
   server_spec: {base: python314}
   version: 3
 secrets:
+  firmware_signing_key_storage:
+    type: key
+    value:
+      FHMOAKDCWEXKXRCF: {all: MHLuIIsZKfsVVeQ93AvpagbnteU9Wg5GlvNlQJfG6kEma61whAh0lH1vqqQ31qw9WO9nneJn05pPLg4sQci6Siv7edHYk0Q3QSUkkLQbuJUrg8rOkl37D5kHJxoeGctgBsxKdm2Zdu0fk7LcCFggefAYQdVNbvTHwJMjZol2ifKEsULtg178ZI2E0WLLvKZPXT6c9UAh7iMaOXxgpc2JIGbqdWl9EPDWmapfK/GrN62ejfdrBFQ4n/dKu8sRPYBvDq8x3N+m}
   pushover_app_token:
     type: secret
     value:

@@ -19,8 +19,10 @@ from anvil.tables import app_tables, query as q
 DEFAULT_CHECKING_MESSAGE = 'One moment please...'
 DEFAULT_PROGRESS_MESSAGE = 'This is drink\n{drink} out of a\nmaximum of {max}\n{period}'
 DEFAULT_LIMIT_MESSAGE = 'Drink limit reached until {end}.'
+DEFAULT_DRINK_NOTIFICATION = 'A drink was dispensed.'
 
 DEFAULT_WAITING_MESSAGE = 'Even geduld voor de volgende borrel (nog {minutes} minuten).'
+FIRMWARE_KEY_STORAGE = 'firmware_signing_key_storage'
 
 
 def _wrap_waiting_message(text):
@@ -111,7 +113,7 @@ def display_status(key):
         return {'ok': False, 'message': 'No DrinkBuddy is assigned to this account.' if key is None
                 else 'Pairing key not recognised.'}
     seen = row['last_seen']
-    return {'ok': True, 'online': bool(seen and seen > datetime.now(timezone.utc) - timedelta(seconds=20)),
+    return {'ok': True, 'online': bool(seen and seen > datetime.now(timezone.utc) - timedelta(seconds=75)),
             'message': row['message'], 'revision': row['revision'],
             'displayed_revision': row['displayed_revision'],
             'button_count': row['button_count'] or 0, 'button_at': row['button_at'],
@@ -267,18 +269,37 @@ def _drink_decision(display, now):
         if used >= maximum:
             template = display['limit_message'] or DEFAULT_LIMIT_MESSAGE
             return (template.replace('{end}', end_text).replace('{max}', str(maximum))
-                    .replace('{period}', period_text)), ''
+                    .replace('{period}', period_text)), '', None
+        drink_number = used + 1
         template = display['drink_progress_message'] or DEFAULT_PROGRESS_MESSAGE
-        return '', (template.replace('{drink}', str(used + 1)).replace('{max}', str(maximum))
+        progress = (template.replace('{drink}', str(drink_number)).replace('{max}', str(maximum))
                     .replace('{period}', period_text))
-    return '', ''
+        notification = f'Drink {drink_number} of {maximum} dispensed.'
+        return '', progress, notification
+    return '', '', None
+
+
+@anvil.tables.in_transaction
+def _save_firmware_release(user, display, release, encrypted_key):
+    if encrypted_key is not None:
+        saved_keys = dict(user['firmware_signing_keys'] or {})
+        saved_keys[display.get_id()] = encrypted_key
+        user['firmware_signing_keys'] = saved_keys
+    display.update(**release)
 
 
 @anvil.server.callable(require_user=True)
-def publish_firmware(key, media, signing_key):
+def publish_firmware(key, media, signing_key) -> dict[str, str | bool]:
+    user = anvil.users.get_user()
     display = _dashboard_device(key)
-    if display is None:
+    if user is None or display is None:
         return {'ok': False, 'message': 'Enter a valid pairing key first.'}
+    entered_signing_key = signing_key != ''
+    if not entered_signing_key:
+        saved_keys = user['firmware_signing_keys'] or {}
+        encrypted_key = saved_keys.get(display.get_id())
+        if encrypted_key is not None:
+            signing_key = anvil.secrets.decrypt_with_key(FIRMWARE_KEY_STORAGE, encrypted_key)
     if not isinstance(signing_key, str) or not 32 <= len(signing_key) <= 128 or not signing_key.isascii():
         return {'ok': False, 'message': 'Enter the same 32–128 character ASCII update signing key stored on the Pico.'}
     if not isinstance(media, anvil.Media) or media.length == 0 or media.length > 65536:
@@ -294,9 +315,13 @@ def publish_firmware(key, media, signing_key):
     signature = hmac.new(signing_key.encode('utf-8'), data, hashlib.sha256).hexdigest()
     digest = hashlib.sha256(data).hexdigest()
     published_at = datetime.now(timezone.utc)
-    display.update(firmware=anvil.BlobMedia('text/x-python', data, name='pico_app.py'),
-                   firmware_signature=signature, firmware_hash=digest,
-                   firmware_published_at=published_at)
+    encrypted_key = anvil.secrets.encrypt_with_key(FIRMWARE_KEY_STORAGE, signing_key) if entered_signing_key else None
+    _save_firmware_release(user, display, {
+        'firmware': anvil.BlobMedia('text/x-python', data, name='pico_app.py'),
+        'firmware_signature': signature,
+        'firmware_hash': digest,
+        'firmware_published_at': published_at,
+    }, encrypted_key)
     return {'ok': True, 'digest': digest[:12],
             'firmware_published_at': published_at.astimezone(AMSTERDAM).strftime('%d %b %Y %H:%M:%S %Z')}
 
@@ -309,6 +334,16 @@ def device_firmware(**params):
     media = display['firmware']
     if media is None:
         return anvil.server.HttpResponse(204, '')
+    published_hash = display['firmware_hash']
+    # The Pico reports its running version on the message poll before checking for updates.
+    if published_hash and display['running_firmware_version'] == published_hash[:12]:
+        return anvil.server.HttpResponse(204, '')
+    if anvil.server.request.headers.get('accept') == 'application/octet-stream':
+        return anvil.server.HttpResponse(200, media, headers={
+            'Content-Type': 'application/octet-stream',
+            'Cache-Control': 'no-store',
+            'X-Firmware-Signature': display['firmware_signature'],
+        })
     import json
     body = json.dumps({'data': base64.b64encode(media.get_bytes()).decode('ascii'),
                        'signature': display['firmware_signature']})
@@ -438,14 +473,14 @@ def device_ack(**params):
 
 @anvil.server.route('/device/button', methods=['POST'])
 def device_button(**params):
-    response, confirmed = _record_button_event()
-    if confirmed:
-        anvil.server.launch_background_task('send_drink_notification')
+    response, notification = _record_button_event()
+    if notification is not None:
+        anvil.server.launch_background_task('send_drink_notification', notification)
     return response
 
 
 @anvil.server.background_task
-def send_drink_notification(message='A drink was dispensed.'):
+def send_drink_notification(message=DEFAULT_DRINK_NOTIFICATION):
     try:
         token = anvil.secrets.get_secret('pushover_app_token')
         user = anvil.secrets.get_secret('pushover_user_key')
@@ -465,16 +500,16 @@ def send_drink_notification(message='A drink was dispensed.'):
 def _record_button_event():
     row = _device(anvil.server.request.headers.get('authorization', '').removeprefix('Bearer '))
     if row is None:
-        return anvil.server.HttpResponse(401, 'Invalid pairing key'), False
+        return anvil.server.HttpResponse(401, 'Invalid pairing key'), None
     data = anvil.server.request.body_json
     if (not isinstance(data, dict) or data.get('button') != 'A'
             or type(data.get('count')) is not int or not 1 <= data['count'] <= 1000
             or not isinstance(data.get('event_id'), str) or not 1 <= len(data['event_id']) <= 80):
-        return anvil.server.HttpResponse(400, 'Invalid button event'), False
+        return anvil.server.HttpResponse(400, 'Invalid button event'), None
     if data.get('authorize') is True:
         gap = data.get('pulse_gap_ms')
         if data['count'] != 1 or type(gap) is not int or not 0 <= gap <= 5000:
-            return anvil.server.HttpResponse(400, 'Invalid authorization request'), False
+            return anvil.server.HttpResponse(400, 'Invalid authorization request'), None
         import json
         existing = app_tables.button_presses.get(display=row, event_id=data['event_id'], press_in_event=1)
         progress_message = ''
@@ -482,7 +517,7 @@ def _record_button_event():
             decision = 'Already checked. Press again.'
         else:
             now = datetime.now(timezone.utc)
-            decision, progress_message = _drink_decision(row, now)
+            decision, progress_message, notification = _drink_decision(row, now)
             cooldown = _cooldown(row)
             if not decision and cooldown:
                 cutoff = now - timedelta(minutes=cooldown)
@@ -496,25 +531,30 @@ def _record_button_event():
                     decision = _waiting_message(row).replace('{minutes}', str(minutes))
             app_tables.button_presses.add_row(display=row, button='A', received_at=now,
                 event_id=data['event_id'], press_in_event=1, pulse_gap_ms=gap,
-                drink_reserved=not decision, drink_triggered=False if decision else None)
+                drink_reserved=not decision, drink_triggered=False if decision else None,
+                drink_notification=notification if not decision else None)
             row.update(button_count=(row['button_count'] or 0) + 1,
                        button_at=now, button_event_id=data['event_id'], last_seen=now)
         return anvil.server.HttpResponse(200, json.dumps({'allowed': not decision, 'message': decision or progress_message}),
-                                         headers={'Content-Type': 'application/json'}), False
+                                         headers={'Content-Type': 'application/json'}), None
     # Older firmware omits the outcome; it cannot be reconstructed reliably.
     outcome = data.get('drink_triggered')
     if ('drink_triggered' in data and (type(outcome) is not bool or data['count'] != 1)):
-        return anvil.server.HttpResponse(400, 'Invalid drink outcome'), False
+        return anvil.server.HttpResponse(400, 'Invalid drink outcome'), None
     pulse_gap = data.get('pulse_gap_ms')
     if 'pulse_gap_ms' in data and (type(pulse_gap) is not int or not 0 <= pulse_gap <= 5000 or data['count'] != 1):
-        return anvil.server.HttpResponse(400, 'Invalid pulse delay'), False
+        return anvil.server.HttpResponse(400, 'Invalid pulse delay'), None
     # A permanent event lookup also protects against old retries arriving later.
     existing = app_tables.button_presses.get(display=row, event_id=data['event_id'], press_in_event=1)
     confirmed = outcome is True and (
         existing is None or (existing['drink_reserved'] and existing['drink_triggered'] is not True)
     )
-    if existing is not None and confirmed:
-        existing['drink_triggered'] = True
+    notification = None
+    if confirmed:
+        notification = DEFAULT_DRINK_NOTIFICATION
+        if existing is not None:
+            existing['drink_triggered'] = True
+            notification = existing['drink_notification'] or notification
     if existing is None:
         received_at = datetime.now(timezone.utc)
         for number in range(1, data['count'] + 1):
@@ -525,7 +565,7 @@ def _record_button_event():
         row.update(button_count=(row['button_count'] or 0) + data['count'],
                    button_at=received_at, button_event_id=data['event_id'],
                    last_seen=received_at)
-    return anvil.server.HttpResponse(200, 'OK'), confirmed
+    return anvil.server.HttpResponse(200, 'OK'), notification
 
 
 @anvil.server.callable(require_user=True)

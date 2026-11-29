@@ -290,7 +290,7 @@ class Form1(Form1Template):
         try:
             result = anvil.server.call('publish_firmware', key, self.firmware_file.file, signing_key)
             if result['ok']:
-                self.firmware_status.text = 'Firmware published. The Pico will check for it while connected.'
+                self.firmware_status.text = 'Firmware published. Your signing key is saved for this DrinkBuddy.'
                 self.firmware_published_label.text = 'Published firmware: ' + result['digest'] + ' · ' + result['firmware_published_at']
                 self.firmware_key.text = ''
             else:

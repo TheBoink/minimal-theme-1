@@ -34,6 +34,7 @@ def firmware_version():
 
 
 FIRMWARE_VERSION = firmware_version()
+IDLE_POLL_SECONDS = 30
 watchdog = None
 started_at = time.ticks_ms()
 activity = None
@@ -44,6 +45,9 @@ screensaver_active = False
 screen_last_draw = None
 screen_notice_seen = 0
 screen_notice_visible = False
+backlight = None
+BACKLIGHT_ON_DUTY = 32768
+BACKLIGHT_IDLE_MS = 60 * 1000
 battery_label = "BAT --"
 
 
@@ -148,13 +152,15 @@ def wifi_indicator(lcd, status):
     lcd.show()
 
 
-def wait_with_wifi(lcd, wlan, seconds):
+def wait_with_wifi(lcd, wlan, seconds, wake_for_sensors=False):
     # Refresh the link indicator while a message page is being displayed.
     start = time.ticks_ms()
     previous = None
     while time.ticks_diff(time.ticks_ms(), start) < seconds * 1000:
         update_screensaver(lcd)
-        if screen_button is not None and (screen_button.events or screen_button.wifi_setup_requested):
+        if screen_button is not None and (
+                screen_button.events or screen_button.wifi_setup_requested
+                or (wake_for_sensors and (screen_button.door_events or screen_button.tilt_events))):
             return
         status = 'ON' if wlan.isconnected() else 'OFF'
         state = (status, clock.label())
@@ -240,24 +246,25 @@ def update_screensaver(lcd):
     if screen_button is None:
         return
     now = time.ticks_ms()
-    if screen_button.total != screen_last_count:
+    notice_active = (screen_button.notice_until is not None and
+                     time.ticks_diff(screen_button.notice_until, now) > 0)
+    new_notice = screen_button.notice_version != screen_notice_seen
+    redraw = new_notice or notice_active != screen_notice_visible
+    screen_notice_seen = screen_button.notice_version
+    screen_notice_visible = notice_active
+    if (screen_button.stable == 0 or screen_button.total != screen_last_count
+            or (new_notice and notice_active)):
         screen_last_count = screen_button.total
         screen_last_press = now
         if screensaver_active:
             screensaver_active = False
-            if screen_last_draw is not None:
-                draw(lcd, *screen_last_draw)
-    elif not screensaver_active and time.ticks_diff(now, screen_last_press) >= 30000:
+            backlight.duty_u16(BACKLIGHT_ON_DUTY)
+            redraw = True
+    elif not screensaver_active and time.ticks_diff(now, screen_last_press) >= BACKLIGHT_IDLE_MS:
         screensaver_active = True
-        render_logo(lcd)
-    notice_active = (screen_button.notice_until is not None and
-                     time.ticks_diff(screen_button.notice_until, now) > 0)
-    if (screen_button.notice_version != screen_notice_seen or
-            notice_active != screen_notice_visible):
-        screen_notice_seen = screen_button.notice_version
-        screen_notice_visible = notice_active
-        if screen_last_draw is not None and not screensaver_active:
-            draw(lcd, *screen_last_draw)
+        backlight.duty_u16(0)
+    if redraw and not screensaver_active and screen_last_draw is not None:
+        draw(lcd, *screen_last_draw)
 
 
 def activity_color(count):
@@ -628,6 +635,7 @@ def show_setup_hotspot(lcd, name, password, address, failure):
 
 
 def provision_wifi(lcd, wlan):
+    backlight.duty_u16(BACKLIGHT_ON_DUTY)
     ap = network.WLAN(network.AP_IF)
     name = 'DrinkBuddy-' + binascii.hexlify(os.urandom(3)).decode()
     password = binascii.hexlify(os.urandom(6)).decode()
@@ -804,7 +812,7 @@ class ButtonA:
 
 def main():
     global watchdog, activity, screen_button, screen_last_count, screen_last_press, battery_label
-    global screensaver_active
+    global screensaver_active, backlight
     if not isinstance(PAIRING_KEY, str) or len(PAIRING_KEY) != 43:
         raise timestamped_error('Provision the pairing key in pico_config.py on your Pico.')
     if not isinstance(MESSAGE_URL, str) or not MESSAGE_URL.startswith('https://') or not MESSAGE_URL.endswith('/device/message'):
@@ -837,10 +845,10 @@ def main():
     pending_event = None
     pending_battery = None
     battery_sequence = 0
+    lcd = LCD_1inch3()
     backlight = PWM(Pin(13))
     backlight.freq(1000)
-    backlight.duty_u16(32768)
-    lcd = LCD_1inch3()
+    backlight.duty_u16(BACKLIGHT_ON_DUTY)
     feed_watchdog()
     show_startup_logo(lcd)
     wlan = network.WLAN(network.STA_IF)
@@ -988,7 +996,7 @@ def main():
                 print('Firmware update temporarily unavailable; retrying later.')
             except ota_updater.UpdateRejectedError:
                 print('Firmware update rejected: check the update signing key.')
-        wait_with_wifi(lcd, wlan, POLL_SECONDS)
+        wait_with_wifi(lcd, wlan, IDLE_POLL_SECONDS, wake_for_sensors=True)
         gc.collect()
 
 

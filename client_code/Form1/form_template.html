@@ -101,8 +101,9 @@
       <anvil-component type="Label" name="firmware_running_label"></anvil-component>
       <anvil-component type="Label" name="firmware_published_label"></anvil-component>
       <p class="display-note">
-        Choose the updated pico_app.py and enter the Pico's private update
-        signing key.
+        Choose the updated pico_app.py. Enter the Pico's update signing key
+        the first time or to replace the key saved for this device on your
+        account. Leave it blank to reuse your saved key.
       </p>
       <anvil-component type="FileLoader" name="firmware_file" prop:text="Choose firmware" prop:file_types=".py"></anvil-component>
       <anvil-component type="TextBox" name="firmware_key" prop:placeholder="Update signing key" prop:hide_text="true"></anvil-component>

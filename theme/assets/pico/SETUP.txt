@@ -59,7 +59,9 @@ Troubleshooting:
 - Pairing key rejected: use the same existing key in the Pico config and app.
 - HTTP 404: copy the complete polling endpoint from the published app.
 
-POLL_SECONDS defaults to 3. WATCHDOG_TIMEOUT_MS defaults to 8000 and must be
+The Pico polls every 30 seconds while idle. A button, door, or tilt event can
+end the idle wait early. POLL_SECONDS is the delay before retrying a failed
+network request and defaults to 3. WATCHDOG_TIMEOUT_MS defaults to 8000 and must be
 1000–8000; HTTP_TIMEOUT_SECONDS defaults to 3 and must be positive and shorter
 than the watchdog. Slow DNS/TLS/network operations can still exceed the watchdog.
 The Pico waits five seconds before starting the watchdog, allowing Ctrl+C in
@@ -120,15 +122,11 @@ image file the built-in Drink Buddy wordmark is shown. An image with the wrong
 file size raises an error instead of displaying incomplete data.
 The external button remains active while the startup screen is showing.
 
-LOGO SCREENSAVER
-After 30 seconds without an accepted external button press, the LCD displays
-startup_logo.rgb565, or the built-in wordmark if no image is installed. The
-next accepted press wakes the display and also performs the normal button action,
-including both GP22 pulses and recording the event. The normal screen is drawn
-again; polling, Wi-Fi retries and the watchdog continue while the logo is shown.
-The 30-second period begins after the startup logo. Soft timer callbacks and
-blocking network operations may delay activation or wake-up; presses shorter than
-the debounce period may be missed. Install updated main.py and keep pico_config.py
+LCD BACKLIGHT
+The backlight turns off after one minute of inactivity. An external GP14 press,
+a new LCD notice, or Wi-Fi setup turns it back on. A short GP14 press still
+requests a drink on release. Polling, Wi-Fi retries and the watchdog continue
+with the backlight off. Install the updated pico_app.py and keep pico_config.py
 and startup_logo.rgb565 on the Pico.
 
 PULSE DELAY SETTING
@@ -173,13 +171,18 @@ One-time installation over USB in Thonny:
    chat, source control, or device output. It is separate from the pairing key.
 4. Restart the Pico and check the LCD, GP14 button, GP22 output, and app sync.
 
+For an installed Pico whose Wi-Fi updates stall, replace ota_updater.py and
+main.py over USB with the current copies. Keep your private pico_config.py.
+The new updater downloads signed firmware in small blocks.
+
 To publish a later firmware version:
 1. Edit pico_app.py and download a copy to your computer. Preserve its main()
    entry point and ota_updater.confirm() after the first dashboard draw with data.
    Upload only a reviewed Pico application file from a source you trust.
 2. In the app, enter the Pico's pairing key, select the new pico_app.py under
    Pico firmware update, enter the same OTA_SIGNING_KEY, and click Publish.
-   The signing key is used to sign the file and is not stored in the Data Table.
+   The app saves your signing key encrypted for your account and this DrinkBuddy.
+   Leave the field blank on later updates to reuse it.
 3. The connected Pico checks approximately once per minute. It verifies the
    signature, stages the file, saves the previous app, and restarts. It waits
    until pending button events are sent and any configured waiting period has
@@ -201,5 +204,5 @@ loader itself, storage, or both firmware copies are damaged, recover over USB.
 LCD WI-FI ICON
 The small Wi-Fi icon in the top-right shows connection status. A plain white
 icon means connected, a red slash means disconnected, and a question mark
-means waiting or connecting. The icon and clock pause while the screensaver
-is showing. Publish the updated pico_app.py using the firmware update section.
+means waiting or connecting. The icon and clock refresh when the display wakes.
+Publish the updated pico_app.py using the firmware update section.
