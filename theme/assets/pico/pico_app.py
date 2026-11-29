@@ -154,7 +154,7 @@ def wait_with_wifi(lcd, wlan, seconds):
     previous = None
     while time.ticks_diff(time.ticks_ms(), start) < seconds * 1000:
         update_screensaver(lcd)
-        if screen_button is not None and screen_button.events:
+        if screen_button is not None and (screen_button.events or screen_button.wifi_setup_requested):
             return
         status = 'ON' if wlan.isconnected() else 'OFF'
         state = (status, clock.label())
@@ -169,21 +169,21 @@ DEFAULT_CHECKING_MESSAGE = 'One moment please...'
 DEFAULT_WAITING_MESSAGE = 'Even geduld voor de volgende borrel (nog {minutes} minuten).'
 
 
-def wrap_waiting_message(text):
+def wrap_waiting_message(text, columns=15):
     lines = []
     for paragraph in text.split('\n'):
-        while len(paragraph) > 15:
-            split = paragraph.rfind(' ', 0, 16)
+        while len(paragraph) > columns:
+            split = paragraph.rfind(' ', 0, columns + 1)
             if split <= 0:
-                split = 15
+                split = columns
             lines.append(paragraph[:split])
             paragraph = paragraph[split:].lstrip(' ')
         lines.append(paragraph)
     return lines
 
 
-def large_text(lcd, text, x, y):
-    """Render the built-in 8x8 font at double size using a tiny glyph buffer."""
+def large_text(lcd, text, x, y, x_scale=2, y_scale=2):
+    """Render the built-in 8x8 font using a tiny glyph buffer."""
     glyph = framebuf.FrameBuffer(bytearray(8), 8, 8, framebuf.MONO_HLSB)
     for index, character in enumerate(text):
         glyph.fill(0)
@@ -191,7 +191,8 @@ def large_text(lcd, text, x, y):
         for gy in range(8):
             for gx in range(8):
                 if glyph.pixel(gx, gy):
-                    lcd.fill_rect(x + index * 16 + gx * 2, y + gy * 2, 2, 2, 0xffff)
+                    lcd.fill_rect(x + (index * 8 + gx) * x_scale,
+                                  y + gy * y_scale, x_scale, y_scale, 0xffff)
 
 
 def render_logo(lcd):
@@ -288,6 +289,25 @@ def draw_activity(lcd):
             lcd.fill_rect(x, y, 9, 16, activity_color(count))
 
 
+def draw_notice(lcd, message):
+    # Use the space between the header and clock while a notice is visible.
+    top, height, width = 45, 154, 240
+    for x_scale, y_scale in ((4, 4), (3, 3), (2, 3), (2, 2)):
+        glyph_width = 8 * x_scale
+        glyph_height = 8 * y_scale
+        line_step = glyph_height + 2
+        lines = wrap_waiting_message(message, width // glyph_width)
+        text_height = len(lines) * line_step - 2
+        if text_height <= height:
+            break
+    y = top + max(0, (height - text_height) // 2)
+    for line in lines:
+        if y + glyph_height > top + height:
+            break
+        large_text(lcd, line, (width - len(line) * glyph_width) // 2, y, x_scale, y_scale)
+        y += line_step
+
+
 def draw(lcd, wifi_status='WAIT', app_status=None):
     global screen_last_draw
     screen_last_draw = (wifi_status, app_status)
@@ -298,16 +318,14 @@ def draw(lcd, wifi_status='WAIT', app_status=None):
     large_text(lcd, 'Drink Buddy', 8, 4)
     lcd.hline(8, 44, 224, 0xffff)
     lcd.hline(8, 199, 224, 0xffff)
-    draw_activity(lcd)
-    lcd.hline(8, 86, 224, 0xffff)
+    if screen_button is not None and screen_notice_visible:
+        draw_notice(lcd, screen_button.notice_text)
+    else:
+        draw_activity(lcd)
+        lcd.hline(8, 86, 224, 0xffff)
     lcd.text('FW ' + FIRMWARE_VERSION, 8, 28, 0xffff)
     if app_status:
         lcd.text(app_status, 8, 224, 0xffff)
-    if screen_button is not None and screen_notice_visible:
-        lcd.fill_rect(0, 108, 240, 90, 0)
-        message = screen_button.notice_text
-        for index, line in enumerate(wrap_waiting_message(message)):
-            large_text(lcd, line, (240 - len(line) * 16) // 2, 109 + index * 17)
     wifi_indicator(lcd, wifi_status)
 
 
@@ -329,7 +347,7 @@ def read_battery(wlan):
     return 'BAT ~%d%%' % percentage
 
 
-def connect(wlan, credentials, on_status):
+def connect(wlan, credentials, on_status, should_cancel=None):
     feed_watchdog()
     if wlan.isconnected():
         return
@@ -339,6 +357,8 @@ def connect(wlan, credentials, on_status):
     wlan.connect(*credentials)
     start = time.ticks_ms()
     while not wlan.isconnected():
+        if should_cancel is not None and should_cancel():
+            return
         if wlan.status() < 0 or time.ticks_diff(time.ticks_ms(), start) > 20000:
             raise OSError('Wi-Fi connection failed')
         on_status('JOIN')
@@ -662,6 +682,8 @@ def provision_wifi(lcd, wlan):
 
 class ButtonA:
     """Debounce press and release with fixed-interval GPIO sampling."""
+    WIFI_SETUP_HOLD_MS = 10000
+
     def __init__(self, pulse_output):
         self.total = 0
         # Queue per-press outcomes until the server acknowledges them.
@@ -682,6 +704,8 @@ class ButtonA:
         self.stable = self.pin.value()
         self.candidate = self.stable
         self.candidate_since = time.ticks_ms()
+        self.pressed_since = None
+        self.wifi_setup_requested = False
         # The default soft timer works across Pico MicroPython versions.
         self.door_pin = Pin(27, Pin.IN, Pin.PULL_UP)
         self.door_open_level = getattr(pico_config, 'DOOR_OPEN_LEVEL', 0)
@@ -733,12 +757,23 @@ class ButtonA:
                 and time.ticks_diff(now, self.candidate_since) >= 100):
             self.stable = self.candidate
             if self.stable == 0:
-                self.total += 1
-                event_number = self.total
-                if self.ready:
-                    self.events.append(event_number)
+                if not self.wifi_setup_requested:
+                    self.pressed_since = self.candidate_since
+            elif self.pressed_since is not None:
+                held_ms = time.ticks_diff(self.candidate_since, self.pressed_since)
+                self.pressed_since = None
+                if held_ms >= self.WIFI_SETUP_HOLD_MS:
+                    self.wifi_setup_requested = True
                 else:
-                    self.notice('Wi-Fi sync needed.', now)
+                    self.total += 1
+                    if self.ready:
+                        self.events.append(self.total)
+                    else:
+                        self.notice('Wi-Fi sync needed.', now)
+        if (self.pressed_since is not None and self.candidate == 0
+                and time.ticks_diff(now, self.pressed_since) >= self.WIFI_SETUP_HOLD_MS):
+            self.pressed_since = None
+            self.wifi_setup_requested = True
 
     def notice(self, message, now):
         self.notice_text = message
@@ -769,6 +804,7 @@ class ButtonA:
 
 def main():
     global watchdog, activity, screen_button, screen_last_count, screen_last_press, battery_label
+    global screensaver_active
     if not isinstance(PAIRING_KEY, str) or len(PAIRING_KEY) != 43:
         raise timestamped_error('Provision the pairing key in pico_config.py on your Pico.')
     if not isinstance(MESSAGE_URL, str) or not MESSAGE_URL.startswith('https://') or not MESSAGE_URL.endswith('/device/message'):
@@ -796,7 +832,7 @@ def main():
     door_url = MESSAGE_URL[:-len('/message')] + '/door'
     battery_url = MESSAGE_URL[:-len('/message')] + '/battery'
     ota_key = getattr(pico_config, 'OTA_SIGNING_KEY', '')
-    next_update_check = time.ticks_ms()
+    next_update_check = None
     boot_id = binascii.hexlify(os.urandom(8)).decode()
     pending_event = None
     pending_battery = None
@@ -812,13 +848,25 @@ def main():
     if credentials is None or force_setup:
         credentials = provision_wifi(lcd, wlan)
     button = ButtonA(pulse_output)
+    def wifi_setup_requested():
+        return button.wifi_setup_requested
+
     screen_button = button
     screen_last_count = button.total
     screen_last_press = time.ticks_ms()
     draw(lcd)
-    next_battery_check = time.ticks_ms()
+    next_battery_check = None
+    startup_complete = False
     last_tilt_state = None
     while True:
+        if button.wifi_setup_requested:
+            button.ready = False
+            credentials = provision_wifi(lcd, wlan)
+            button.wifi_setup_requested = False
+            button.notice_until = None
+            screensaver_active = False
+            screen_last_press = time.ticks_ms()
+            draw(lcd, 'ON')
         if tilt_debug:
             state = (button.tilt_candidate, button.tilt_stable, button.tilt_sequence)
             if state != last_tilt_state:
@@ -827,16 +875,21 @@ def main():
         feed_watchdog()
         checking_press = False
         try:
-            connect(wlan, credentials, lambda status: wifi_indicator(lcd, status))
-            if time.ticks_diff(time.ticks_ms(), next_battery_check) >= 0:
+            connect(wlan, credentials, lambda status: wifi_indicator(lcd, status), wifi_setup_requested)
+            if button.wifi_setup_requested:
+                continue
+            if next_battery_check is not None and time.ticks_diff(time.ticks_ms(), next_battery_check) >= 0:
                 next_battery_check = time.ticks_add(time.ticks_ms(), 3600000)
                 battery_label = read_battery(wlan)
                 battery_sequence += 1
                 battery_status = 'usb' if battery_label == 'USB POWER' else 'unavailable' if battery_label == 'BAT --' else 'battery'
                 battery_percentage = int(battery_label[5:-1]) if battery_status == 'battery' else None
                 pending_battery = {'event_id': boot_id + '-battery-' + str(battery_sequence), 'status': battery_status, 'percentage': battery_percentage}
-                connect(wlan, credentials, lambda status: wifi_indicator(lcd, status))
-            clock.sync()
+                connect(wlan, credentials, lambda status: wifi_indicator(lcd, status), wifi_setup_requested)
+                if button.wifi_setup_requested:
+                    continue
+            if startup_complete:
+                clock.sync()
             wifi_indicator(lcd, 'ON')
             if pending_event is not None:
                 fetch('POST', button_url, pending_event)
@@ -876,10 +929,12 @@ def main():
                 button.tilt_events.pop(0)
                 if tilt_debug:
                     print('Tilt %d acknowledged by Anvil' % sequence)
+            if not startup_complete:
+                print('Wi-Fi connected; requesting activity from Anvil.')
             data = fetch('GET', MESSAGE_URL)
         except OSError:
             button.ready = False
-            if checking_press or button.events or button.pin.value() == 0:
+            if checking_press or button.events:
                 button.notice('Wi-Fi sync needed.', time.ticks_ms())
             button.events.clear()
             # Network outages are expected; preserve the last message and retry.
@@ -888,22 +943,8 @@ def main():
             wait_with_wifi(lcd, wlan, POLL_SECONDS)
             gc.collect()
             continue
-        # A first successful poll proves the new firmware can start and connect.
-        ota_updater.confirm()
-        if (ota_key and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and pending_event is None and
-                (button.last_action_tick is None or
-                 time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000) and
-                time.ticks_diff(time.ticks_ms(), next_update_check) >= 0):
-            next_update_check = time.ticks_add(time.ticks_ms(), 60000)
-            try:
-                ota_updater.check(firmware_url, PAIRING_KEY, ota_key, feed_watchdog,
-                                  lambda: not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and button.stable == 1 and
-                                  (button.last_action_tick is None or
-                                   time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000))
-            except OSError:
-                print('Firmware update temporarily unavailable; retrying later.')
-            except ota_updater.UpdateRejectedError:
-                print('Firmware update rejected: check the update signing key.')
+        if button.wifi_setup_requested:
+            continue
         gap = data.get('pulse_gap_ms', 500)
         if type(gap) is not int or not 0 <= gap <= 5000:
             raise timestamped_error('Invalid pulse delay received from the app.')
@@ -923,6 +964,30 @@ def main():
         clock.timezone = data.get('timezone', 'UTC')
         activity = data.get('activity')
         draw(lcd, 'ON' if wlan.isconnected() else 'OFF')
+        if not startup_complete:
+            # Confirm only after applying the poll response and drawing the dashboard.
+            ota_updater.confirm()
+            startup_complete = True
+            now = time.ticks_ms()
+            next_battery_check = now
+            next_update_check = time.ticks_add(now, 60000)
+            print('Activity displayed; startup complete.')
+        if (ota_key and button.candidate == 1 and button.stable == 1
+                and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and pending_event is None and
+                (button.last_action_tick is None or
+                 time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000) and
+                time.ticks_diff(time.ticks_ms(), next_update_check) >= 0):
+            next_update_check = time.ticks_add(time.ticks_ms(), 60000)
+            try:
+                ota_updater.check(firmware_url, PAIRING_KEY, ota_key, feed_watchdog,
+                                  lambda: not button.wifi_setup_requested and button.candidate == 1 and button.stable == 1
+                                  and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and
+                                  (button.last_action_tick is None or
+                                   time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000))
+            except OSError:
+                print('Firmware update temporarily unavailable; retrying later.')
+            except ota_updater.UpdateRejectedError:
+                print('Firmware update rejected: check the update signing key.')
         wait_with_wifi(lcd, wlan, POLL_SECONDS)
         gc.collect()
 
