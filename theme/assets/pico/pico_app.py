@@ -724,6 +724,16 @@ def provision_wifi(lcd, wlan, timeout_ms=None):
         return credentials
 
 
+def restart_after_setup(lcd):
+    """Reboot so the Wi-Fi stack starts clean after the setup hotspot.
+
+    New credentials are already saved; after a timeout the saved ones are reused.
+    A deliberate reset is not counted as a watchdog reset."""
+    setup_screen(lcd, 'Restarting...')
+    time.sleep_ms(500)
+    machine.reset()
+
+
 class ButtonA:
     """Debounce press and release with fixed-interval GPIO sampling."""
     WIFI_SETUP_HOLD_MS = 10000
@@ -922,8 +932,8 @@ def main():
     credentials = load_wifi()
     if credentials is None or force_setup:
         # With saved Wi-Fi, a forced setup gives up after a while and keeps using it.
-        credentials = provision_wifi(
-            lcd, wlan, None if credentials is None else WIFI_SETUP_TIMEOUT_MS) or credentials
+        provision_wifi(lcd, wlan, None if credentials is None else WIFI_SETUP_TIMEOUT_MS)
+        restart_after_setup(lcd)
     button = ButtonA(pulse_output)
     def wifi_setup_requested():
         return button.wifi_setup_requested
@@ -938,12 +948,8 @@ def main():
     while True:
         if button.wifi_setup_requested:
             button.ready = False
-            credentials = provision_wifi(lcd, wlan, WIFI_SETUP_TIMEOUT_MS) or credentials
-            button.wifi_setup_requested = False
-            button.notice_until = None
-            screensaver_active = False
-            screen_last_press = time.ticks_ms()
-            draw(lcd, 'ON')
+            provision_wifi(lcd, wlan, WIFI_SETUP_TIMEOUT_MS)
+            restart_after_setup(lcd)
         if tilt_debug:
             state = (button.tilt_candidate, button.tilt_stable, button.tilt_sequence)
             if state != last_tilt_state:

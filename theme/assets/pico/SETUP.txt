@@ -42,7 +42,8 @@ The long hold does not count as a drink request. Follow the same two QR codes
 to enter the new network. You can also hold GP14 while powering on.
 The previous Wi-Fi settings are kept until a new network successfully joins.
 If nobody completes the setup within five minutes, the Pico gives up and goes
-back to the saved network. The Pico keeps those settings in the private
+back to the saved network. After any setup session, successful or not, the Pico
+restarts so its Wi-Fi starts cleanly. The Pico keeps those settings in the private
 wifi_settings.json file.
 
 After restarting, the LCD should show the Amsterdam clock and the previous
