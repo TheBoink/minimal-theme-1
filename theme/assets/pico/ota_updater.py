@@ -50,8 +50,7 @@ def confirm():
         os.remove('ota_trial')
 
 
-def check(url, pairing_key, signing_key, feed_watchdog, can_install, timeout=3):
-    # Keep this signature compatible with older pico_app.py versions.
+def check(url, pairing_key, signing_key, feed_watchdog, can_install, timeout):
     if not signing_key:
         return
     candidate = 'pico_app.new'

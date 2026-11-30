@@ -1073,7 +1073,8 @@ def main():
                                   lambda: not button.wifi_setup_requested and button.candidate == 1 and button.stable == 1
                                   and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and
                                   (button.last_action_tick is None or
-                                   time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000))
+                                   time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000),
+                                  HTTP_TIMEOUT_SECONDS)
             except ota_updater.UpdateRejectedError:
                 print('Firmware update rejected: check the update signing key.')
                 # Do not download the same bad release again every minute.

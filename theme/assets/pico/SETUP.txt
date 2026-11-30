@@ -177,9 +177,9 @@ One-time installation over USB in Thonny:
 For an installed Pico whose Wi-Fi updates stall, replace ota_updater.py and
 main.py over USB with the current copies. Keep your private pico_config.py.
 The new updater downloads signed firmware in small blocks and skips a release
-that was already rolled back. It works with both old and new pico_app.py, so
-install it over USB first if you can. The Pico takes its clock from the app, so
-it no longer needs NTP.
+that was already rolled back, and it uses HTTP_TIMEOUT_SECONDS from your
+pico_config.py. pico_app.py and ota_updater.py must be the matching current
+versions. The Pico takes its clock from the app, so it no longer needs NTP.
 
 To publish a later firmware version:
 1. Edit pico_app.py and download a copy to your computer. Preserve its main()
