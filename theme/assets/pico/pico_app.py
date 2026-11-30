@@ -50,6 +50,9 @@ backlight = None
 BACKLIGHT_ON_DUTY = 32768
 BACKLIGHT_IDLE_MS = 60 * 1000
 WATCHDOG_EVENT_PREFIX = 'watchdog-reset-'
+# Setup started by the button gives up after this long and keeps the saved Wi-Fi.
+WIFI_SETUP_TIMEOUT_MS = 5 * 60 * 1000
+MAX_QUEUED_SENSOR_EVENTS = 50
 battery_label = "BAT --"
 
 
@@ -69,6 +72,10 @@ def feed_watchdog():
         watchdog.feed()
 
 
+class AppRejectedError(Exception):
+    """The app answered, but refused this one request (HTTP 4xx other than 401/404)."""
+
+
 def fetch(method, url, payload=None, expect_json=False):
     feed_watchdog()
     response = requests.request(method, url,
@@ -80,12 +87,22 @@ def fetch(method, url, payload=None, expect_json=False):
             raise timestamped_error('Pairing key rejected. Check PAIRING_KEY.')
         if response.status_code >= 500:
             raise OSError('App HTTP status: ' + str(response.status_code))
+        if response.status_code == 404:
+            raise timestamped_error('App HTTP status: 404. Check MESSAGE_URL.')
         if response.status_code != 200:
-            raise timestamped_error('App HTTP status: ' + str(response.status_code))
+            raise AppRejectedError('App HTTP status: ' + str(response.status_code))
         return response.json() if method == 'GET' or expect_json else None
     finally:
         response.close()
         feed_watchdog()
+
+
+def post_event(url, payload):
+    """Send a history event. Drop it if the app rejects it, so it cannot block later events."""
+    try:
+        fetch('POST', url, payload)
+    except AppRejectedError as error:
+        print('Event dropped:', error)
 
 
 class DisplayClock:
@@ -94,6 +111,19 @@ class DisplayClock:
         self.utc_offset = 0
         self.timezone = 'UTC'
         self.next_sync = None
+
+    def set_from_server(self, unix_time):
+        """Set the RTC from the app's clock; avoids a blocking DNS lookup for NTP."""
+        now = time.ticks_ms()
+        if self.next_sync is not None and time.ticks_diff(now, self.next_sync) < 0:
+            return
+        if type(unix_time) is not int or unix_time < 1700000000:
+            return
+        epoch_offset = 946684800 if time.gmtime(0)[0] == 2000 else 0
+        tm = time.gmtime(unix_time - epoch_offset)
+        machine.RTC().datetime((tm[0], tm[1], tm[2], tm[6] + 1, tm[3], tm[4], tm[5], 0))
+        self.synced = True
+        self.next_sync = time.ticks_add(now, 3600000)
 
     def sync(self):
         now = time.ticks_ms()
@@ -234,10 +264,10 @@ def render_logo(lcd):
     lcd.show()
 
 
-def show_startup_logo(lcd):
+def show_startup_logo(lcd, duration_ms=10000):
     render_logo(lcd)
     start = time.ticks_ms()
-    while time.ticks_diff(time.ticks_ms(), start) < 10000:
+    while time.ticks_diff(time.ticks_ms(), start) < duration_ms:
         feed_watchdog()
         time.sleep_ms(100)
 
@@ -636,13 +666,15 @@ def show_setup_hotspot(lcd, name, password, address, failure):
     lcd.show()
 
 
-def provision_wifi(lcd, wlan):
+def provision_wifi(lcd, wlan, timeout_ms=None):
+    """Run the phone setup. Returns new credentials, or None if timeout_ms expires first."""
     backlight.duty_u16(BACKLIGHT_ON_DUTY)
     ap = network.WLAN(network.AP_IF)
     name = 'DrinkBuddy-' + binascii.hexlify(os.urandom(3)).decode()
     password = binascii.hexlify(os.urandom(6)).decode()
     token = binascii.hexlify(os.urandom(16)).decode()
     failure = ''
+    started = time.ticks_ms()
     while True:
         wlan.active(False)
         ap.config(ssid=name, key=password, security=SETUP_WPA2)
@@ -659,6 +691,8 @@ def provision_wifi(lcd, wlan):
                 credentials = None
                 while credentials is None:
                     feed_watchdog()
+                    if timeout_ms is not None and time.ticks_diff(time.ticks_ms(), started) > timeout_ms:
+                        return None
                     try:
                         client, _ = listener.accept()
                     except OSError as error:
@@ -746,6 +780,8 @@ class ButtonA:
                 self.door_sequence += 1
                 opened_at = int(time.time()) + self.unix_offset if clock.synced else None
                 self.door_events.append((self.door_sequence, opened_at))
+                if len(self.door_events) > MAX_QUEUED_SENSOR_EVENTS:
+                    del self.door_events[0]
         tilt_level = self.tilt_pin.value()
         if tilt_level != self.tilt_candidate:
             self.tilt_candidate = tilt_level
@@ -756,6 +792,8 @@ class ButtonA:
                 self.tilt_sequence += 1
                 tilted_at = int(time.time()) + self.unix_offset if clock.synced else None
                 self.tilt_events.append((self.tilt_sequence, tilted_at))
+                if len(self.tilt_events) > MAX_QUEUED_SENSOR_EVENTS:
+                    del self.tilt_events[0]
         # Drop expired action times before the tick counter can wrap ambiguously.
         if (self.last_action_tick is not None and
                 time.ticks_diff(now, self.last_action_tick) >= 86400000):
@@ -878,11 +916,14 @@ def main():
     backlight.freq(1000)
     backlight.duty_u16(BACKLIGHT_ON_DUTY)
     feed_watchdog()
-    show_startup_logo(lcd)
+    # After a watchdog reset, skip the 10 s logo so the Pico is back in service sooner.
+    show_startup_logo(lcd, 0 if machine.reset_cause() == machine.WDT_RESET else 10000)
     wlan = network.WLAN(network.STA_IF)
     credentials = load_wifi()
     if credentials is None or force_setup:
-        credentials = provision_wifi(lcd, wlan)
+        # With saved Wi-Fi, a forced setup gives up after a while and keeps using it.
+        credentials = provision_wifi(
+            lcd, wlan, None if credentials is None else WIFI_SETUP_TIMEOUT_MS) or credentials
     button = ButtonA(pulse_output)
     def wifi_setup_requested():
         return button.wifi_setup_requested
@@ -897,7 +938,7 @@ def main():
     while True:
         if button.wifi_setup_requested:
             button.ready = False
-            credentials = provision_wifi(lcd, wlan)
+            credentials = provision_wifi(lcd, wlan, WIFI_SETUP_TIMEOUT_MS) or credentials
             button.wifi_setup_requested = False
             button.notice_until = None
             screensaver_active = False
@@ -924,11 +965,9 @@ def main():
                 connect(wlan, credentials, lambda status: wifi_indicator(lcd, status), wifi_setup_requested)
                 if button.wifi_setup_requested:
                     continue
-            if startup_complete:
-                clock.sync()
             wifi_indicator(lcd, 'ON')
             if pending_event is not None:
-                fetch('POST', button_url, pending_event)
+                post_event(button_url, pending_event)
                 pending_event = None
             if button.events:
                 number = button.events.pop(0)
@@ -951,24 +990,27 @@ def main():
                 checking_press = False
                 update_screensaver(lcd)
             if pending_battery is not None:
-                fetch('POST', battery_url, pending_battery)
+                post_event(battery_url, pending_battery)
                 pending_battery = None
             if button.door_events:
                 sequence, opened_at = button.door_events[0]
-                fetch('POST', door_url, {'event_id': boot_id + '-door-' + str(sequence),
-                                         'opened_at': opened_at})
+                post_event(door_url, {'event_id': boot_id + '-door-' + str(sequence),
+                                      'opened_at': opened_at})
                 button.door_events.pop(0)
             if button.tilt_events:
                 sequence, tilted_at = button.tilt_events[0]
-                fetch('POST', tilt_url, {'event_id': boot_id + '-tilt-' + str(sequence),
-                                         'tilted_at': tilted_at})
+                post_event(tilt_url, {'event_id': boot_id + '-tilt-' + str(sequence),
+                                      'tilted_at': tilted_at})
                 button.tilt_events.pop(0)
                 if tilt_debug:
                     print('Tilt %d acknowledged by Anvil' % sequence)
             if not startup_complete:
                 print('Wi-Fi connected; requesting activity from Anvil.')
             data = fetch('GET', MESSAGE_URL)
-        except OSError:
+        except (OSError, ValueError, AppRejectedError) as error:
+            # Network trouble, an unusable response (bad JSON, unsupported encoding)
+            # or a refused request: retry rather than crash and reboot.
+            print('Request failed:', repr(error))
             button.ready = False
             if checking_press or button.events:
                 button.notice('Wi-Fi sync needed.', time.ticks_ms())
@@ -998,6 +1040,11 @@ def main():
         button.ready = True
         clock.utc_offset = data.get('utc_offset', 0)
         clock.timezone = data.get('timezone', 'UTC')
+        if 'unix_time' in data:
+            clock.set_from_server(data['unix_time'])
+        elif startup_complete:
+            # Older app version: fall back to NTP (its DNS lookup can block for seconds).
+            clock.sync()
         activity = data.get('activity')
         draw(lcd, 'ON' if wlan.isconnected() else 'OFF')
         if not startup_complete:
@@ -1021,10 +1068,12 @@ def main():
                                   and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and
                                   (button.last_action_tick is None or
                                    time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000))
-            except OSError:
-                print('Firmware update temporarily unavailable; retrying later.')
             except ota_updater.UpdateRejectedError:
                 print('Firmware update rejected: check the update signing key.')
+                # Do not download the same bad release again every minute.
+                next_update_check = time.ticks_add(time.ticks_ms(), 15 * 60000)
+            except (OSError, ValueError):
+                print('Firmware update temporarily unavailable; retrying later.')
         wait_with_wifi(lcd, wlan, IDLE_POLL_SECONDS, wake_for_sensors=True)
         gc.collect()
 

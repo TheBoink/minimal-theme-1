@@ -240,6 +240,19 @@ def set_drink_limits(key, schedule, message, progress=None, checking=None):
     return {'ok': True}
 
 
+RESERVATION_GRACE = timedelta(minutes=2)
+
+
+def _press_counts(press, now):
+    """A press uses up a drink once dispensed, or briefly while the Pico confirms it.
+
+    If the Pico never confirms (for example the authorization reply was lost),
+    the reservation lapses so the allowance is not burned without a drink."""
+    if press['drink_triggered'] is True:
+        return True
+    return bool(press['drink_reserved']) and now - press['received_at'] < RESERVATION_GRACE
+
+
 def _drink_decision(display, now):
     local = now.astimezone(AMSTERDAM)
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -261,7 +274,7 @@ def _drink_decision(display, now):
             for press in app_tables.button_presses.search(
                     display=display, received_at=q.all_of(
                         q.greater_than_or_equal_to(beginning), q.less_than(ending))):
-                if press['drink_reserved'] or press['drink_triggered']:
+                if _press_counts(press, now):
                     used += 1
         end_text = ending.astimezone(AMSTERDAM).strftime('%H:%M')
         start_text = beginning.astimezone(AMSTERDAM).strftime('%H:%M')
@@ -343,6 +356,7 @@ def device_firmware(**params):
             'Content-Type': 'application/octet-stream',
             'Cache-Control': 'no-store',
             'X-Firmware-Signature': display['firmware_signature'],
+            'X-Firmware-Hash': published_hash or '',
         })
     import json
     body = json.dumps({'data': base64.b64encode(media.get_bytes()).decode('ascii'),
@@ -393,7 +407,8 @@ def device_message(**params):
     local_now = datetime.now(AMSTERDAM)
     offset = local_now.utcoffset()
     assert offset is not None
-    return anvil.server.HttpResponse(200, json.dumps({'utc_offset': int(offset.total_seconds()),
+    return anvil.server.HttpResponse(200, json.dumps({'unix_time': int(datetime.now(timezone.utc).timestamp()),
+                                                      'utc_offset': int(offset.total_seconds()),
                                                       'timezone': local_now.tzname(), 'pulse_gap_ms': _pulse_gap(row), 'cooldown_minutes': _cooldown(row), 'waiting_message': _waiting_message(row), 'text': row['message'], 'revision': row['revision'],
                                                       'drink_checking_message': row['drink_checking_message'] or DEFAULT_CHECKING_MESSAGE,
                                                       'activity': _daily_activity(row)}),
@@ -554,7 +569,7 @@ def _record_button_event():
                 prior = app_tables.button_presses.search(
                     display=row, received_at=q.greater_than(cutoff))
                 latest = max((press['received_at'] for press in prior
-                              if press['drink_reserved'] or press['drink_triggered']), default=None)
+                              if _press_counts(press, now)), default=None)
                 if latest is not None:
                     remaining = latest + timedelta(minutes=cooldown) - now
                     minutes = (remaining + timedelta(minutes=1, microseconds=-1)) // timedelta(minutes=1)

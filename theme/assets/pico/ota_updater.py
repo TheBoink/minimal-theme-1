@@ -50,12 +50,13 @@ def confirm():
         os.remove('ota_trial')
 
 
-def check(url, pairing_key, signing_key, feed_watchdog, can_install):
+def check(url, pairing_key, signing_key, feed_watchdog, can_install, timeout=3):
+    # Keep this signature compatible with older pico_app.py versions.
     if not signing_key:
         return
     candidate = 'pico_app.new'
     try:
-        if not download(url, pairing_key, signing_key, candidate, feed_watchdog) or not can_install():
+        if not download(url, pairing_key, signing_key, candidate, feed_watchdog, timeout) or not can_install():
             return
         if exists('pico_app.bak'):
             os.remove('pico_app.bak')
@@ -71,12 +72,12 @@ def check(url, pairing_key, signing_key, feed_watchdog, can_install):
     machine.reset()
 
 
-def download(url, pairing_key, signing_key, candidate, feed_watchdog):
+def download(url, pairing_key, signing_key, candidate, feed_watchdog, timeout):
     feed_watchdog()
     response = requests.get(url, headers={
         'Authorization': 'Bearer ' + pairing_key,
         'Accept': 'application/octet-stream',
-    }, timeout=3)
+    }, timeout=timeout)
     try:
         if response.status_code == 204:
             return False
@@ -86,6 +87,12 @@ def download(url, pairing_key, signing_key, candidate, feed_watchdog):
         signature = headers.get('x-firmware-signature')
         if not signature:
             raise OSError('Firmware server did not return a signed binary update')
+        # Skip the download when the offered release is one the loader already rolled back.
+        offered = headers.get('x-firmware-hash')
+        if offered and exists('ota_rejected'):
+            with open('ota_rejected', 'r') as file:
+                if file.read() == offered:
+                    return False
         inner, outer = signature_hashes(signing_key)
         digest = hashlib.sha256()
         size = 0

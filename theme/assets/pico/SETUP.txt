@@ -41,7 +41,9 @@ for at least 10 seconds and release it when the Wi-Fi setup hotspot appears.
 The long hold does not count as a drink request. Follow the same two QR codes
 to enter the new network. You can also hold GP14 while powering on.
 The previous Wi-Fi settings are kept until a new network successfully joins.
-The Pico keeps those settings in the private wifi_settings.json file.
+If nobody completes the setup within five minutes, the Pico gives up and goes
+back to the saved network. The Pico keeps those settings in the private
+wifi_settings.json file.
 
 After restarting, the LCD should show the Amsterdam clock and the previous
 three days' activity. Press the external button and check that the app's count
@@ -173,7 +175,10 @@ One-time installation over USB in Thonny:
 
 For an installed Pico whose Wi-Fi updates stall, replace ota_updater.py and
 main.py over USB with the current copies. Keep your private pico_config.py.
-The new updater downloads signed firmware in small blocks.
+The new updater downloads signed firmware in small blocks and skips a release
+that was already rolled back. It works with both old and new pico_app.py, so
+install it over USB first if you can. The Pico takes its clock from the app, so
+it no longer needs NTP.
 
 To publish a later firmware version:
 1. Edit pico_app.py and download a copy to your computer. Preserve its main()
