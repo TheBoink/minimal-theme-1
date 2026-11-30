@@ -438,16 +438,46 @@ def _record_battery():
     return anvil.server.HttpResponse(200, 'OK'), message
 
 
+@anvil.server.route('/device/watchdog', methods=['POST'])
+@anvil.tables.in_transaction
+def device_watchdog(**params):
+    display = _device(anvil.server.request.headers.get('authorization', '').removeprefix('Bearer '))
+    if display is None:
+        return anvil.server.HttpResponse(401, 'Invalid pairing key')
+    data = anvil.server.request.body_json
+    ids = data.get('event_ids') if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 16 or any(
+            not isinstance(event_id, str) or not re.fullmatch(r'[0-9a-f]{16}', event_id)
+            for event_id in ids):
+        return anvil.server.HttpResponse(400, 'Invalid watchdog events')
+    received_at = datetime.now(timezone.utc)
+    for event_id in set(ids):
+        if app_tables.watchdog_resets.get(display=display, event_id=event_id) is None:
+            app_tables.watchdog_resets.add_row(display=display, event_id=event_id, received_at=received_at)
+    return anvil.server.HttpResponse(200, 'OK')
+
+
 @anvil.server.callable(require_user=True)
-def battery_history(key):
+def battery_history(key) -> dict[str, bool | str | int | float | list | None]:
     display = _dashboard_device(key)
     if display is None:
         return {'ok': False, 'message': 'Pairing key not recognised.'}
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
     readings = list(app_tables.battery_readings.search(
-        display=display, received_at=q.greater_than_or_equal_to(datetime.now(timezone.utc) - timedelta(hours=24))))
+        display=display, received_at=q.greater_than_or_equal_to(since)))
+    resets = app_tables.watchdog_resets.search(q.fetch_only('received_at'),
+                                             display=display, received_at=q.greater_than_or_equal_to(since))
+    last_reset = None
+    reset_count = 0
+    for reset in resets:
+        reset_count += 1
+        if last_reset is None or reset['received_at'] > last_reset:
+            last_reset = reset['received_at']
     readings.sort(key=lambda row: row['received_at'])
     latest = readings[-1] if readings else None
     return {'ok': True,
+            'watchdog_count': reset_count,
+            'watchdog_last_received': last_reset.astimezone(AMSTERDAM).strftime('%d %b %H:%M:%S %Z') if last_reset else None,
             'status': latest['status'] if latest else None,
             'percentage': latest['percentage'] if latest else None,
             'last_seen': latest['received_at'].astimezone(AMSTERDAM).strftime('%d %b %H:%M:%S %Z') if latest else None,

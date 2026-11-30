@@ -89,6 +89,7 @@ class Form1(Form1Template):
             self.drink_chart_status.text = self._needs_device
             self.battery_chart.data = []
             self.battery_status.text = self._needs_device
+            self.watchdog_status.text = ''
             self._battery_chart_key = ''
             self._settings_key = ''
             self.firmware_running_label.text = self._needs_device
@@ -164,7 +165,12 @@ class Form1(Form1Template):
             self.refresh_box_chart(key)
             self.refresh_drink_chart(key)
             battery = anvil.server.call('battery_history', key)
+            if self._dashboard_key() != key:
+                return
             if battery['ok']:
+                self.watchdog_status.text = f"Watchdog resets reported in the last 24 hours: {battery['watchdog_count']}"
+                if battery['watchdog_last_received']:
+                    self.watchdog_status.text += ' · Last reported: ' + battery['watchdog_last_received']
                 status = battery['status']
                 if status is None:
                     self.battery_status.text = 'No battery readings received in the last 24 hours.'
@@ -175,6 +181,7 @@ class Form1(Form1Template):
             else:
                 self.battery_chart.data = []
                 self.battery_status.text = battery['message']
+                self.watchdog_status.text = ''
         finally:
             self.battery_timer.interval = 30
 

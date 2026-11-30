@@ -8,6 +8,7 @@ import framebuf
 import gc
 import hashlib
 import json
+import machine
 import socket
 import time
 import ntptime
@@ -48,6 +49,7 @@ screen_notice_visible = False
 backlight = None
 BACKLIGHT_ON_DUTY = 32768
 BACKLIGHT_IDLE_MS = 60 * 1000
+WATCHDOG_EVENT_PREFIX = 'watchdog-reset-'
 battery_label = "BAT --"
 
 
@@ -810,6 +812,30 @@ class ButtonA:
             self.pulse_active = False
 
 
+def load_watchdog_events(boot_id):
+    # RP2350 distinguishes a timer expiry from a forced reset (including OTA).
+    if ('RP2350' in os.uname().machine and machine.reset_cause() == machine.WDT_RESET
+            and machine.mem32[0x400d8008] & 1):
+        with open(WATCHDOG_EVENT_PREFIX + boot_id, 'w'):
+            pass
+    return [name[len(WATCHDOG_EVENT_PREFIX):] for name in os.listdir()
+            if name.startswith(WATCHDOG_EVENT_PREFIX) and len(name) == len(WATCHDOG_EVENT_PREFIX) + 16]
+
+
+def report_watchdog_events(url, pending):
+    if not pending:
+        return
+    batch = pending[:16]
+    try:
+        fetch('POST', url, {'event_ids': batch})
+    except OSError:
+        print('Watchdog history upload unavailable; retrying later.')
+        return
+    for event_id in batch:
+        os.remove(WATCHDOG_EVENT_PREFIX + event_id)
+    del pending[:len(batch)]
+
+
 def main():
     global watchdog, activity, screen_button, screen_last_count, screen_last_press, battery_label
     global screensaver_active, backlight
@@ -824,6 +850,8 @@ def main():
         raise timestamped_error('Check the timing settings in pico_config.py.')
     # Release GP22 before the startup delay, so an active-low interface is off.
     pulse_output = Pin(22, Pin.OPEN_DRAIN, value=1)
+    boot_id = binascii.hexlify(os.urandom(8)).decode()
+    pending_resets = load_watchdog_events(boot_id)
     force_setup = Pin(14, Pin.IN, Pin.PULL_UP).value() == 0
     tilt_debug = getattr(pico_config, 'TILT_DEBUG', False)
     if tilt_debug:
@@ -839,9 +867,9 @@ def main():
     tilt_url = MESSAGE_URL[:-len('/message')] + '/tilt'
     door_url = MESSAGE_URL[:-len('/message')] + '/door'
     battery_url = MESSAGE_URL[:-len('/message')] + '/battery'
+    watchdog_url = MESSAGE_URL[:-len('/message')] + '/watchdog'
     ota_key = getattr(pico_config, 'OTA_SIGNING_KEY', '')
     next_update_check = None
-    boot_id = binascii.hexlify(os.urandom(8)).decode()
     pending_event = None
     pending_battery = None
     battery_sequence = 0
@@ -980,6 +1008,7 @@ def main():
             next_battery_check = now
             next_update_check = time.ticks_add(now, 60000)
             print('Activity displayed; startup complete.')
+        report_watchdog_events(watchdog_url, pending_resets)
         if (ota_key and button.candidate == 1 and button.stable == 1
                 and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and pending_event is None and
                 (button.last_action_tick is None or
