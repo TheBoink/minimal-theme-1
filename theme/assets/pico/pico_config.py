@@ -9,7 +9,7 @@ MESSAGE_URL = 'https://YOUR_APP.anvil.app/device/message'
 PAIRING_KEY = 'YOUR_PAIRING_KEY'
 
 # Optional timing settings. The HTTP timeout must be shorter than the watchdog.
-POLL_SECONDS = 3  # Delay after a network failure. Normal idle polls are five minutes apart.
+POLL_SECONDS = 3  # Delay after a network failure. Normal idle polls are 20 minutes apart.
 WATCHDOG_TIMEOUT_MS = 8000
 HTTP_TIMEOUT_SECONDS = 3
 

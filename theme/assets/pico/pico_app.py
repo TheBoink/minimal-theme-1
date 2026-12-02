@@ -35,8 +35,8 @@ def firmware_version():
 
 
 FIRMWARE_VERSION = firmware_version()
-IDLE_POLL_MS = 5 * 60 * 1000
-FIRMWARE_CHECK_MS = 5 * 60 * 1000
+IDLE_POLL_MS = 20 * 60 * 1000
+FIRMWARE_CHECK_MS = 20 * 60 * 1000
 watchdog = None
 started_at = time.ticks_ms()
 activity = None
@@ -404,6 +404,7 @@ def connect(wlan, credentials, on_status, should_cancel=None):
         on_status('JOIN')
         feed_watchdog()
         time.sleep_ms(250)
+    wlan.config(pm=network.WLAN.PM_POWERSAVE)
     on_status('ON')
 
 
@@ -1094,7 +1095,7 @@ def main():
             except ota_updater.UpdateRejectedError:
                 print('Firmware update rejected: check the update signing key.')
                 # Do not download the same bad release again every minute.
-                next_update_check = time.ticks_add(time.ticks_ms(), 15 * 60000)
+                next_update_check = time.ticks_add(time.ticks_ms(), 3 * FIRMWARE_CHECK_MS)
             except (OSError, ValueError):
                 print('Firmware update temporarily unavailable; retrying later.')
         now = time.ticks_ms()

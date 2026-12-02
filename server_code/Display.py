@@ -107,13 +107,13 @@ def create_display():
 
 
 @anvil.server.callable(require_user=True)
-def display_status(key):
+def display_status(key) -> dict[str, bool | str | int | float | datetime | None]:
     row = _dashboard_device(key)
     if row is None:
         return {'ok': False, 'message': 'No DrinkBuddy is assigned to this account.' if key is None
                 else 'Pairing key not recognised.'}
     seen = row['last_seen']
-    return {'ok': True, 'online': bool(seen and seen > datetime.now(timezone.utc) - timedelta(minutes=6)),
+    return {'ok': True, 'online': bool(seen and seen > datetime.now(timezone.utc) - timedelta(minutes=21)),
             'message': row['message'], 'revision': row['revision'],
             'displayed_revision': row['displayed_revision'],
             'button_count': row['button_count'] or 0, 'button_at': row['button_at'],
