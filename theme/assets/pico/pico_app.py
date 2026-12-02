@@ -35,7 +35,8 @@ def firmware_version():
 
 
 FIRMWARE_VERSION = firmware_version()
-IDLE_POLL_SECONDS = 30
+IDLE_POLL_MS = 5 * 60 * 1000
+FIRMWARE_CHECK_MS = 5 * 60 * 1000
 watchdog = None
 started_at = time.ticks_ms()
 activity = None
@@ -184,11 +185,11 @@ def wifi_indicator(lcd, status):
     lcd.show()
 
 
-def wait_with_wifi(lcd, wlan, seconds, wake_for_sensors=False):
+def wait_with_wifi(lcd, wlan, duration_ms, wake_for_sensors=False):
     # Refresh the link indicator while a message page is being displayed.
     start = time.ticks_ms()
     previous = None
-    while time.ticks_diff(time.ticks_ms(), start) < seconds * 1000:
+    while time.ticks_diff(time.ticks_ms(), start) < duration_ms:
         update_screensaver(lcd)
         if screen_button is not None and (
                 screen_button.events or screen_button.wifi_setup_requested
@@ -943,8 +944,19 @@ def main():
     screen_last_press = time.ticks_ms()
     draw(lcd)
     next_battery_check = None
+    next_poll = time.ticks_ms()
     startup_complete = False
     last_tilt_state = None
+
+    def can_check_firmware():
+        return (startup_complete and ota_key and not button.wifi_setup_requested
+            and button.candidate == 1 and button.stable == 1
+            and not (button.tilt_events or button.door_events or button.events
+                     or button.pulse_active or pending_event is not None)
+            and (button.last_action_tick is None or
+                 time.ticks_diff(time.ticks_ms(), button.last_action_tick)
+                 >= button.cooldown_minutes * 60000))
+
     while True:
         if button.wifi_setup_requested:
             button.ready = False
@@ -995,6 +1007,10 @@ def main():
                     button.notice(decision['message'], time.ticks_ms())
                 checking_press = False
                 update_screensaver(lcd)
+            # Confirm after showing the result, before waiting for any scheduled work.
+            if pending_event is not None:
+                post_event(button_url, pending_event)
+                pending_event = None
             if pending_battery is not None:
                 post_event(battery_url, pending_battery)
                 pending_battery = None
@@ -1012,68 +1028,68 @@ def main():
                     print('Tilt %d acknowledged by Anvil' % sequence)
             if not startup_complete:
                 print('Wi-Fi connected; requesting activity from Anvil.')
-            data = fetch('GET', MESSAGE_URL)
+            data = None
+            if time.ticks_diff(time.ticks_ms(), next_poll) >= 0:
+                data = fetch('GET', MESSAGE_URL)
+                if not isinstance(data, dict):
+                    raise ValueError('Invalid device poll response')
         except (OSError, ValueError, AppRejectedError) as error:
             # Network trouble, an unusable response (bad JSON, unsupported encoding)
             # or a refused request: retry rather than crash and reboot.
             print('Request failed:', repr(error))
             button.ready = False
+            next_poll = time.ticks_ms()
             if checking_press or button.events:
                 button.notice('Wi-Fi sync needed.', time.ticks_ms())
             button.events.clear()
             # Network outages are expected; preserve the last message and retry.
             print('Network unavailable; retrying in %s seconds.' % POLL_SECONDS)
             draw(lcd, 'ON' if wlan.isconnected() else 'OFF', 'APP: RETRY')
-            wait_with_wifi(lcd, wlan, POLL_SECONDS)
+            wait_with_wifi(lcd, wlan, POLL_SECONDS * 1000)
             gc.collect()
             continue
         if button.wifi_setup_requested:
             continue
-        gap = data.get('pulse_gap_ms', 500)
-        if type(gap) is not int or not 0 <= gap <= 5000:
-            raise timestamped_error('Invalid pulse delay received from the app.')
-        button.pulse_gap_ms = gap
-        cooldown = data.get('cooldown_minutes', 0)
-        if type(cooldown) is not int or not 0 <= cooldown <= 1440:
-            raise timestamped_error('Invalid waiting period received from the app.')
-        button.cooldown_minutes = cooldown
-        message = data.get('waiting_message', DEFAULT_WAITING_MESSAGE)
-        if (not isinstance(message, str) or message.count('{minutes}') != 1 or
-                any(len(wrap_waiting_message(message.replace('{minutes}', n))) > 5 for n in ('1', '10', '100', '1440'))):
-            raise timestamped_error('Invalid waiting message received from the app.')
-        button.waiting_message = message
-        button.checking_message = data.get('drink_checking_message', DEFAULT_CHECKING_MESSAGE)
-        button.ready = True
-        clock.utc_offset = data.get('utc_offset', 0)
-        clock.timezone = data.get('timezone', 'UTC')
-        if 'unix_time' in data:
-            clock.set_from_server(data['unix_time'])
-        elif startup_complete:
-            # Older app version: fall back to NTP (its DNS lookup can block for seconds).
-            clock.sync()
-        activity = data.get('activity')
-        draw(lcd, 'ON' if wlan.isconnected() else 'OFF')
-        if not startup_complete:
-            # Confirm only after applying the poll response and drawing the dashboard.
-            ota_updater.confirm()
-            startup_complete = True
-            now = time.ticks_ms()
-            next_battery_check = now
-            next_update_check = time.ticks_add(now, 60000)
-            print('Activity displayed; startup complete.')
+        if data is not None:
+            next_poll = time.ticks_add(time.ticks_ms(), IDLE_POLL_MS)
+            gap = data.get('pulse_gap_ms', 500)
+            if type(gap) is not int or not 0 <= gap <= 5000:
+                raise timestamped_error('Invalid pulse delay received from the app.')
+            button.pulse_gap_ms = gap
+            cooldown = data.get('cooldown_minutes', 0)
+            if type(cooldown) is not int or not 0 <= cooldown <= 1440:
+                raise timestamped_error('Invalid waiting period received from the app.')
+            button.cooldown_minutes = cooldown
+            message = data.get('waiting_message', DEFAULT_WAITING_MESSAGE)
+            if (not isinstance(message, str) or message.count('{minutes}') != 1 or
+                    any(len(wrap_waiting_message(message.replace('{minutes}', n))) > 5 for n in ('1', '10', '100', '1440'))):
+                raise timestamped_error('Invalid waiting message received from the app.')
+            button.waiting_message = message
+            button.checking_message = data.get('drink_checking_message', DEFAULT_CHECKING_MESSAGE)
+            button.ready = True
+            clock.utc_offset = data.get('utc_offset', 0)
+            clock.timezone = data.get('timezone', 'UTC')
+            if 'unix_time' in data:
+                clock.set_from_server(data['unix_time'])
+            elif startup_complete:
+                # Older app version: fall back to NTP (its DNS lookup can block for seconds).
+                clock.sync()
+            activity = data.get('activity')
+            draw(lcd, 'ON' if wlan.isconnected() else 'OFF')
+            if not startup_complete:
+                # Confirm only after applying the poll response and drawing the dashboard.
+                ota_updater.confirm()
+                startup_complete = True
+                now = time.ticks_ms()
+                next_battery_check = now
+                next_update_check = time.ticks_add(now, FIRMWARE_CHECK_MS)
+                print('Activity displayed; startup complete.')
         report_watchdog_events(watchdog_url, pending_resets)
-        if (ota_key and button.candidate == 1 and button.stable == 1
-                and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and pending_event is None and
-                (button.last_action_tick is None or
-                 time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000) and
-                time.ticks_diff(time.ticks_ms(), next_update_check) >= 0):
-            next_update_check = time.ticks_add(time.ticks_ms(), 60000)
+        if can_check_firmware() and time.ticks_diff(time.ticks_ms(), next_update_check) >= 0:
+            next_update_check = time.ticks_add(time.ticks_ms(), FIRMWARE_CHECK_MS)
             try:
                 ota_updater.check(firmware_url, PAIRING_KEY, ota_key, feed_watchdog,
-                                  lambda: not button.wifi_setup_requested and button.candidate == 1 and button.stable == 1
-                                  and not button.tilt_events and not button.door_events and not button.events and not button.pulse_active and
-                                  (button.last_action_tick is None or
-                                   time.ticks_diff(time.ticks_ms(), button.last_action_tick) >= button.cooldown_minutes * 60000),
+                                  can_check_firmware,
                                   HTTP_TIMEOUT_SECONDS)
             except ota_updater.UpdateRejectedError:
                 print('Firmware update rejected: check the update signing key.')
@@ -1081,7 +1097,11 @@ def main():
                 next_update_check = time.ticks_add(time.ticks_ms(), 15 * 60000)
             except (OSError, ValueError):
                 print('Firmware update temporarily unavailable; retrying later.')
-        wait_with_wifi(lcd, wlan, IDLE_POLL_SECONDS, wake_for_sensors=True)
+        now = time.ticks_ms()
+        wait_ms = min(time.ticks_diff(next_poll, now), time.ticks_diff(next_battery_check, now))
+        if can_check_firmware():
+            wait_ms = min(wait_ms, time.ticks_diff(next_update_check, now))
+        wait_with_wifi(lcd, wlan, wait_ms, wake_for_sensors=True)
         gc.collect()
 
 

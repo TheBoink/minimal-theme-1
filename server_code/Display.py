@@ -113,7 +113,7 @@ def display_status(key):
         return {'ok': False, 'message': 'No DrinkBuddy is assigned to this account.' if key is None
                 else 'Pairing key not recognised.'}
     seen = row['last_seen']
-    return {'ok': True, 'online': bool(seen and seen > datetime.now(timezone.utc) - timedelta(seconds=75)),
+    return {'ok': True, 'online': bool(seen and seen > datetime.now(timezone.utc) - timedelta(minutes=6)),
             'message': row['message'], 'revision': row['revision'],
             'displayed_revision': row['displayed_revision'],
             'button_count': row['button_count'] or 0, 'button_at': row['button_at'],

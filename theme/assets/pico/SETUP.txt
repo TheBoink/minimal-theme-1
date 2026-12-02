@@ -62,8 +62,9 @@ Troubleshooting:
 - Pairing key rejected: use the same existing key in the Pico config and app.
 - HTTP 404: copy the complete polling endpoint from the published app.
 
-The Pico polls every 30 seconds while idle. A button, door, or tilt event can
-end the idle wait early. POLL_SECONDS is the delay before retrying a failed
+The Pico polls every five minutes while idle. A button, door, or tilt event can
+end the idle wait early. Drink confirmations are sent immediately after the
+output pulses and retried after network failures. POLL_SECONDS is the delay before retrying a failed
 network request and defaults to 3. WATCHDOG_TIMEOUT_MS defaults to 8000 and must be
 1000–8000; HTTP_TIMEOUT_SECONDS defaults to 3 and must be positive and shorter
 than the watchdog. Slow DNS/TLS/network operations can still exceed the watchdog.
@@ -189,7 +190,7 @@ To publish a later firmware version:
    Pico firmware update, enter the same OTA_SIGNING_KEY, and click Publish.
    The app saves your signing key encrypted for your account and this DrinkBuddy.
    Leave the field blank on later updates to reuse it.
-3. The connected Pico checks approximately once per minute. It verifies the
+3. The connected Pico checks for firmware every five minutes when eligible. It verifies the
    signature, stages the file, saves the previous app, and restarts. It waits
    until pending button events are sent and any configured waiting period has
    elapsed. During restart GP22 is released, the RAM countdown resets, and any
