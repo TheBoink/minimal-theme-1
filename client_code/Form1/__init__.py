@@ -25,10 +25,12 @@ class Form1(Form1Template):
             'yaxis': {'title': 'Events', 'rangemode': 'tozero', 'dtick': 1},
             'legend': {'orientation': 'h', 'y': 1.15},
         }
+        self._drink_activity = None
         self.drink_chart.layout = {
             'barmode': 'group',
-            'margin': {'l': 54, 'r': 54, 't': 12, 'b': 95},
-            'xaxis': {'type': 'category', 'tickangle': -45, 'nticks': 8},
+            'hovermode': 'x unified',
+            'margin': {'l': 54, 'r': 54, 't': 12, 'b': 105},
+            'xaxis': {'type': 'category', 'tickangle': -45, 'nticks': 7},
             'yaxis': {'title': 'Count', 'rangemode': 'tozero'},
             'yaxis2': {'title': 'Estimated mL', 'overlaying': 'y', 'side': 'right', 'rangemode': 'tozero'},
             'legend': {'orientation': 'h', 'y': 1.12},
@@ -85,6 +87,8 @@ class Form1(Form1Template):
             self.button_status.text = self._needs_device
             self.box_chart.data = []
             self.box_chart_status.text = self._needs_device
+            self._drink_activity = None
+            self.drink_day.items = []
             self.drink_chart.data = []
             self.drink_chart_status.text = self._needs_device
             self.battery_chart.data = []
@@ -207,23 +211,52 @@ class Form1(Form1Template):
 
 
     def refresh_drink_chart(self, key):
-        result = anvil.server.call('daily_drink_activity', key)
+        result = anvil.server.call('hourly_drink_activity', key)
         if self._dashboard_key() != key:
             return
         if not result['ok']:
+            self._drink_activity = None
+            self.drink_day.items = []
             self.drink_chart.data = []
             self.drink_chart_status.text = result['message']
             return
-        days = result['days']
+        self._drink_activity = (key, result)
+        dates = []
+        for date in reversed(result['dates']):
+            if date not in dates:
+                dates.append(date)
+        options = ['Last 7 days'] + dates
+        if self.drink_day.items != options:
+            selected = self.drink_day.selected_value
+            self.drink_day.items = options
+            self.drink_day.selected_value = selected if selected in dates else options[0]
+        self.show_drink_hours()
+
+    @handle('drink_day', 'change')
+    def show_drink_hours(self, **event_args):
+        if self._drink_activity is None:
+            return
+        key, result = self._drink_activity
+        if self._dashboard_key() != key:
+            return
+        selected = self.drink_day.selected_value
+        dates = result['dates']
+        if selected in dates:
+            start = dates.index(selected)
+            end = start + dates.count(selected)
+            hours = result['hours'][start:end]
+        else:
+            start, end = 0, len(dates)
+            hours = [date + ' ' + hour for date, hour in zip(dates, result['hours'])]
         self.drink_chart.data = [
-            {'type': 'bar', 'name': 'Button presses', 'x': days, 'y': result['presses'],
+            {'type': 'bar', 'name': 'Button presses', 'x': hours, 'y': result['presses'][start:end],
              'offsetgroup': 'presses', 'marker': {'color': '#64748b'}},
-            {'type': 'bar', 'name': 'Drinks', 'x': days, 'y': result['drinks'],
+            {'type': 'bar', 'name': 'Drinks', 'x': hours, 'y': result['drinks'][start:end],
              'offsetgroup': 'drinks', 'marker': {'color': '#28543e'}},
-            {'type': 'bar', 'name': 'Estimated mL', 'x': days, 'y': result['millilitres'],
+            {'type': 'bar', 'name': 'Estimated mL', 'x': hours, 'y': result['millilitres'][start:end],
              'offsetgroup': 'volume', 'yaxis': 'y2', 'marker': {'color': '#b66b22'}},
         ]
-        missing = result['missing_delay']
+        missing = sum(result['missing_delay'][start:end])
         self.drink_chart_status.text = ('Volume excludes %s drink(s) without a recorded delay.' % missing
                                    if missing else '')
 

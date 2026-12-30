@@ -633,31 +633,36 @@ def ten_minute_button_presses(key):
 
 
 @anvil.server.callable(require_user=True)
-def daily_drink_activity(key):
+def hourly_drink_activity(key) -> dict:
     display = _dashboard_device(key)
     if display is None:
         return {'ok': False, 'message': 'Pairing key not recognised.'}
-    today = datetime.now(AMSTERDAM).replace(hour=0, minute=0, second=0, microsecond=0)
-    start = today - timedelta(days=13)
-    end = today + timedelta(days=1)
-    presses, drinks = [0] * 14, [0] * 14
-    duration_ms = [0.0] * 14
-    missing_delay = 0
+    now = datetime.now(AMSTERDAM)
+    first_day = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=6)
+    # Step through elapsed hours in UTC so both occurrences of 02:00 stay distinct.
+    start = first_day.astimezone(timezone.utc)
+    hour = timedelta(hours=1)
+    end = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0) + hour
+    hour_count = (end - start) // hour
+    local_hours = [(start + i * hour).astimezone(AMSTERDAM) for i in range(hour_count)]
+    presses, drinks = [0] * hour_count, [0] * hour_count
+    duration_ms = [0.0] * hour_count
+    missing_delay = [0] * hour_count
     for press in app_tables.button_presses.search(
             q.fetch_only('received_at', 'drink_triggered', 'pulse_gap_ms'), display=display, button='A',
-            received_at=q.all_of(q.greater_than_or_equal_to(start.astimezone(timezone.utc)),
-                                 q.less_than(end.astimezone(timezone.utc)))):
-        day = (press['received_at'].astimezone(AMSTERDAM).date() - start.date()).days
-        presses[day] += 1
+            received_at=q.all_of(q.greater_than_or_equal_to(start), q.less_than(end))):
+        index = (press['received_at'].astimezone(timezone.utc) - start) // hour
+        presses[index] += 1
         if press['drink_triggered'] is True:
-            drinks[day] += 1
+            drinks[index] += 1
             delay = press['pulse_gap_ms']
             if delay is None:
-                missing_delay += 1
+                missing_delay[index] += 1
             else:
-                duration_ms[day] += delay
-    days = [(start + timedelta(days=i)).strftime('%d %b') for i in range(14)]
-    return {'ok': True, 'days': days, 'presses': presses, 'drinks': drinks,
+                duration_ms[index] += delay
+    return {'ok': True, 'dates': [h.strftime('%d %b') for h in local_hours],
+            'hours': [h.strftime('%H:%M %Z') for h in local_hours],
+            'presses': presses, 'drinks': drinks,
             'millilitres': [round(value / 75, 2) for value in duration_ms],
             'missing_delay': missing_delay}
 

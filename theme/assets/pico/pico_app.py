@@ -404,7 +404,7 @@ def connect(wlan, credentials, on_status, should_cancel=None):
         on_status('JOIN')
         feed_watchdog()
         time.sleep_ms(250)
-    wlan.config(pm=network.WLAN.PM_POWERSAVE)
+    wlan.config(pm=network.WLAN.PM_NONE)
     on_status('ON')
 
 

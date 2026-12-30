@@ -78,11 +78,12 @@
       <anvil-component type="Plot" name="box_chart" prop:height="340"></anvil-component>
     </section>
     <section class="display-compose">
-      <h2>Daily drink activity</h2>
+      <h2>Hourly drink activity</h2>
       <p class="display-note">
-        Last 14 calendar days in Amsterdam time, including today.
+        Amsterdam time, through the current hour.
         Estimated volume is the sum of recorded drink delays divided by 75.
       </p>
+      <anvil-component type="DropDown" name="drink_day" prop:tooltip="Show all seven days or one date"></anvil-component>
       <anvil-component type="Label" name="drink_chart_status"></anvil-component>
       <anvil-component type="Plot" name="drink_chart" prop:height="360"></anvil-component>
     </section>
